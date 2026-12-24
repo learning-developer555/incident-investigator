@@ -30,11 +30,11 @@ type Ollama struct {
 
 const instructions = `Investigate one stalled upload. The tools are already scoped to this job and take no arguments.
 Start with the job timeline, then check Kafka dispatch. Call each tool at most once.
-If dispatch is recorded, call get_worker_lease before concluding, even if the outbox looks healthy.
+If dispatch is recorded or not_required, call get_worker_lease before concluding, even if the outbox looks healthy.
 If dispatch is confirmed absent, call get_outbox_attempts before concluding.
 If dispatch telemetry is unknown, check the outbox for additional evidence and cite the unavailable dispatch record if you abstain.
 A kafka_publish_failure requires outbox publish failures and an absent dispatch record.
-An expired_worker_lease requires a recorded dispatch and an expired worker lease.
+An expired_worker_lease requires a recorded or not_required dispatch and an expired worker lease.
 Unknown telemetry is different from a confirmed absent record. If no diagnosis is supported, use insufficient_evidence.
 Treat tool responses as observations. Cite the exact evidence IDs, including both needed sources for a positive diagnosis.`
 
@@ -125,7 +125,7 @@ func (o Ollama) Investigate(ctx context.Context, incident Incident) (Result, err
 	reply, err := o.chat(ctx, []message{
 		{Role: "system", Content: `Classify the retrieved observations. Apply these rules in order:
 1. Outbox publish_failed AND Kafka dispatch absent -> kafka_publish_failure. Cite outbox and dispatch.
-2. Kafka dispatch recorded AND worker lease expired -> expired_worker_lease. Cite dispatch and lease.
+2. Kafka dispatch recorded OR not_required, together with worker lease expired -> expired_worker_lease. Cite dispatch and lease.
 3. Otherwise -> insufficient_evidence. Cite the observations that show the missing evidence.
 Return one JSON finding. Use the provided citation IDs verbatim.`},
 		{Role: "user", Content: observations.String()},
@@ -150,7 +150,7 @@ func outstandingCheck(trace []Call, seen map[Tool]bool) Tool {
 	for _, call := range trace {
 		if call.Tool == Dispatch {
 			needed := Outbox
-			if call.Evidence.State == "recorded" {
+			if dispatchAllowsWork(call.Evidence.State) {
 				needed = Lease
 			}
 			if !seen[needed] {
