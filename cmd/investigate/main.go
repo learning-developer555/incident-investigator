@@ -19,6 +19,7 @@ type report struct {
 	Expected       investigator.Finding `json:"expected"`
 	Result         *investigator.Result `json:"result,omitempty"`
 	Error          string               `json:"error,omitempty"`
+	TraceOnError   []investigator.Call  `json:"trace_on_error,omitempty"`
 	DiagnosisMatch bool                 `json:"diagnosis_match"`
 	CitationMatch  bool                 `json:"required_citations_present"`
 	Passed         bool                 `json:"passed"`
@@ -27,15 +28,66 @@ type report struct {
 }
 
 type summary struct {
-	Cases               int `json:"cases"`
-	Passed              int `json:"passed"`
-	ExpectedAbstentions int `json:"expected_abstentions"`
-	PassedAbstentions   int `json:"passed_abstentions"`
-	SuccessfulToolCalls int `json:"successful_tool_calls"`
+	Cases               int   `json:"cases"`
+	Passed              int   `json:"passed"`
+	DiagnosisMatches    int   `json:"diagnosis_matches"`
+	CitationMatches     int   `json:"required_citation_matches"`
+	ExpectedAbstentions int   `json:"expected_abstentions"`
+	PassedAbstentions   int   `json:"passed_abstentions"`
+	FalsePositives      int   `json:"false_positives_on_abstention_cases"`
+	MissedDiagnoses     int   `json:"abstentions_on_diagnosable_cases"`
+	Errors              int   `json:"errors"`
+	ToolCalls           int   `json:"total_tool_calls"`
+	SuccessfulToolCalls int   `json:"successful_tool_calls"`
+	TotalLatencyMS      int64 `json:"total_latency_ms"`
+}
+
+func score(total summary, expected investigator.Finding, output investigator.Result, err error, elapsed time.Duration) (summary, report) {
+	row := report{Expected: expected, ToolCalls: len(output.Trace), LatencyMS: elapsed.Milliseconds()}
+	total.Cases++
+	total.ToolCalls += row.ToolCalls
+	total.TotalLatencyMS += row.LatencyMS
+	wantAbstention := expected.Diagnosis == investigator.Insufficient
+	if wantAbstention {
+		total.ExpectedAbstentions++
+	}
+	if err != nil {
+		row.Error, row.TraceOnError = err.Error(), output.Trace
+		total.Errors++
+		return total, row
+	}
+	row.Result = &output
+	total.SuccessfulToolCalls += row.ToolCalls
+	row.DiagnosisMatch = output.Diagnosis == expected.Diagnosis
+	if row.DiagnosisMatch {
+		total.DiagnosisMatches++
+	}
+	row.CitationMatch = true
+	for _, required := range expected.Citations {
+		row.CitationMatch = row.CitationMatch && slices.Contains(output.Citations, required)
+	}
+	if row.CitationMatch {
+		total.CitationMatches++
+	}
+	gotAbstention := output.Diagnosis == investigator.Insufficient
+	switch {
+	case wantAbstention && !gotAbstention:
+		total.FalsePositives++
+	case !wantAbstention && gotAbstention:
+		total.MissedDiagnoses++
+	}
+	row.Passed = row.DiagnosisMatch && row.CitationMatch
+	if row.Passed {
+		total.Passed++
+		if wantAbstention {
+			total.PassedAbstentions++
+		}
+	}
+	return total, row
 }
 
 func run(ctx context.Context) error {
-	mode := flag.String("mode", "baseline", "baseline, agent, compare, or live")
+	mode := flag.String("mode", "baseline", "baseline, policy, agent, compare, benchmark, or live")
 	path := flag.String("fixtures", "testdata/incidents.json", "incident replay file")
 	id := flag.String("incident", "", "run only this incident ID")
 	model := flag.String("model", "qwen3:4b-instruct", "installed local Ollama model")
@@ -43,8 +95,9 @@ func run(ctx context.Context) error {
 	jobID := flag.String("job", "", "file processor job UUID in live mode")
 	manager := flag.String("manager", "", "absolute path to local raj-devops binary in live mode")
 	flag.Parse()
-	if (*mode != "baseline" && *mode != "agent" && *mode != "compare" && *mode != "live") || *timeout <= 0 || flag.NArg() != 0 {
-		return fmt.Errorf("use -mode baseline, agent, compare, or live, a positive -timeout, and no positional arguments")
+	validModes := []string{"baseline", "policy", "agent", "compare", "benchmark", "live"}
+	if !slices.Contains(validModes, *mode) || *timeout <= 0 || flag.NArg() != 0 {
+		return fmt.Errorf("use -mode baseline, policy, agent, compare, benchmark, or live, a positive -timeout, and no positional arguments")
 	}
 	agent := investigator.Ollama{Model: *model}
 	if *mode == "live" {
@@ -87,6 +140,8 @@ func run(ctx context.Context) error {
 	methods := []string{*mode}
 	if *mode == "compare" {
 		methods = []string{"baseline", "agent"}
+	} else if *mode == "benchmark" {
+		methods = []string{"baseline", "policy", "agent"}
 	}
 	var failures int
 	for _, incident := range incidents {
@@ -101,37 +156,19 @@ func run(ctx context.Context) error {
 			start := time.Now()
 			var result investigator.Result
 			var err error
-			if method == "agent" {
+			switch method {
+			case "agent":
 				result, err = agent.Investigate(caseCtx, incident)
-			} else {
+			case "policy":
+				result, err = investigator.PolicyBaseline(incident)
+			default:
 				result, err = investigator.Baseline(incident)
 			}
+			elapsed := time.Since(start)
 			cancel()
-			row := report{Incident: incident.ID, Method: method, Expected: incident.Expected, LatencyMS: time.Since(start).Milliseconds()}
-			total := totals[method]
-			total.Cases++
-			if incident.Expected.Diagnosis == investigator.Insufficient {
-				total.ExpectedAbstentions++
-			}
-			if err != nil {
-				row.Error = err.Error()
-			} else {
-				row.Result = &result
-				row.ToolCalls = len(result.Trace)
-				total.SuccessfulToolCalls += row.ToolCalls
-				row.DiagnosisMatch = result.Diagnosis == incident.Expected.Diagnosis
-				row.CitationMatch = true
-				for _, required := range incident.Expected.Citations {
-					row.CitationMatch = row.CitationMatch && slices.Contains(result.Citations, required)
-				}
-				row.Passed = row.DiagnosisMatch && row.CitationMatch
-			}
-			if row.Passed {
-				total.Passed++
-				if incident.Expected.Diagnosis == investigator.Insufficient {
-					total.PassedAbstentions++
-				}
-			} else {
+			total, row := score(totals[method], incident.Expected, result, err, elapsed)
+			row.Incident, row.Method = incident.ID, method
+			if !row.Passed {
 				failures++
 			}
 			totals[method] = total
@@ -143,10 +180,15 @@ func run(ctx context.Context) error {
 	}
 	enc := json.NewEncoder(os.Stdout)
 	enc.SetIndent("", "  ")
+	modelUsed := ""
+	if slices.Contains(methods, "agent") {
+		modelUsed = *model
+	}
 	if err := enc.Encode(struct {
+		Model   string             `json:"model,omitempty"`
 		Summary map[string]summary `json:"summary"`
 		Reports []report           `json:"reports"`
-	}{totals, reports}); err != nil {
+	}{modelUsed, totals, reports}); err != nil {
 		return err
 	}
 	if failures > 0 {
