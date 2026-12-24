@@ -1,0 +1,149 @@
+package investigator
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+)
+
+type Tool string
+
+const (
+	Timeline Tool = "get_job_timeline"
+	Outbox   Tool = "get_outbox_attempts"
+	Dispatch Tool = "get_kafka_dispatch"
+	Lease    Tool = "get_worker_lease"
+)
+
+var tools = []Tool{Timeline, Outbox, Dispatch, Lease}
+
+var descriptions = map[Tool]string{
+	Timeline: "Read the job's current state, age, and observation time.",
+	Outbox:   "Read publish attempts, last broker error, and acknowledgement state.",
+	Dispatch: "Read whether the Kafka consumer durably recorded dispatch.",
+	Lease:    "Read worker claim, heartbeat, lease expiry, and completion state.",
+}
+
+type Diagnosis string
+
+const (
+	PublishFailure Diagnosis = "kafka_publish_failure"
+	ExpiredLease   Diagnosis = "expired_worker_lease"
+	Insufficient   Diagnosis = "insufficient_evidence"
+)
+
+var nextCheck = map[Diagnosis]string{
+	PublishFailure: "Check Kafka availability and the outbox publisher retry backlog.",
+	ExpiredLease:   "Check worker availability and whether an active worker reclaimed the expired lease.",
+	Insufficient:   "Restore missing job telemetry and repeat the investigation.",
+}
+
+type Evidence struct {
+	ID    string         `json:"id"`
+	State string         `json:"state"`
+	Facts map[string]any `json:"facts"`
+}
+
+type Finding struct {
+	Diagnosis Diagnosis `json:"diagnosis"`
+	Citations []string  `json:"citations"`
+}
+
+type Result struct {
+	Finding
+	NextCheck string `json:"next_check"`
+	Trace     []Call `json:"trace"`
+}
+
+type Call struct {
+	Tool     Tool     `json:"tool"`
+	Evidence Evidence `json:"evidence"`
+}
+
+type Incident struct {
+	ID       string            `json:"id"`
+	Alert    string            `json:"alert"`
+	Evidence map[Tool]Evidence `json:"evidence"`
+	Expected Finding           `json:"expected"`
+}
+
+func Load(path string) ([]Incident, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var incidents []Incident
+	if err := json.Unmarshal(data, &incidents); err != nil {
+		return nil, err
+	}
+	if len(incidents) == 0 {
+		return nil, fmt.Errorf("no incidents")
+	}
+	ids := make(map[string]bool)
+	for _, incident := range incidents {
+		if incident.ID == "" || incident.Alert == "" || ids[incident.ID] || len(incident.Evidence) != len(tools) {
+			return nil, fmt.Errorf("invalid or duplicate incident %q", incident.ID)
+		}
+		ids[incident.ID] = true
+		var calls []Call
+		evidenceIDs := make(map[string]bool)
+		for _, tool := range tools {
+			e := incident.Evidence[tool]
+			if e.ID == "" || e.State == "" || evidenceIDs[e.ID] {
+				return nil, fmt.Errorf("incident %s: invalid or duplicate evidence for %s", incident.ID, tool)
+			}
+			evidenceIDs[e.ID] = true
+			calls = append(calls, Call{tool, e})
+		}
+		if _, err := result(incident.Expected, calls); err != nil {
+			return nil, fmt.Errorf("incident %s: invalid expected finding: %w", incident.ID, err)
+		}
+	}
+	return incidents, nil
+}
+
+func result(finding Finding, calls []Call) (Result, error) {
+	check, ok := nextCheck[finding.Diagnosis]
+	if !ok || len(finding.Citations) == 0 {
+		return Result{}, fmt.Errorf("finding requires a supported diagnosis and citations")
+	}
+	retrieved := make(map[string]Tool)
+	states := make(map[Tool]string)
+	for _, call := range calls {
+		retrieved[call.Evidence.ID] = call.Tool
+		states[call.Tool] = call.Evidence.State
+	}
+	cited := make(map[Tool]bool)
+	for _, id := range finding.Citations {
+		tool, ok := retrieved[id]
+		if !ok || cited[tool] {
+			return Result{}, fmt.Errorf("citation %q is duplicate or was never retrieved", id)
+		}
+		cited[tool] = true
+	}
+	if finding.Diagnosis == PublishFailure && !(cited[Outbox] && cited[Dispatch]) ||
+		finding.Diagnosis == ExpiredLease && !(cited[Lease] && cited[Dispatch]) {
+		return Result{}, fmt.Errorf("diagnosis %q is missing required evidence sources", finding.Diagnosis)
+	}
+	if finding.Diagnosis == PublishFailure && !(states[Outbox] == "publish_failed" && states[Dispatch] == "absent") ||
+		finding.Diagnosis == ExpiredLease && !(states[Lease] == "expired" && states[Dispatch] == "recorded") {
+		return Result{}, fmt.Errorf("observations do not support diagnosis %q", finding.Diagnosis)
+	}
+	return Result{finding, check, calls}, nil
+}
+
+func Baseline(incident Incident) (Result, error) {
+	var calls []Call
+	for _, tool := range tools {
+		calls = append(calls, Call{tool, incident.Evidence[tool]})
+	}
+	outbox, dispatch, lease := incident.Evidence[Outbox], incident.Evidence[Dispatch], incident.Evidence[Lease]
+	finding := Finding{Insufficient, []string{outbox.ID, dispatch.ID, lease.ID}}
+	switch {
+	case outbox.State == "publish_failed" && dispatch.State == "absent":
+		finding = Finding{PublishFailure, []string{outbox.ID, dispatch.ID}}
+	case dispatch.State == "recorded" && lease.State == "expired":
+		finding = Finding{ExpiredLease, []string{dispatch.ID, lease.ID}}
+	}
+	return result(finding, calls)
+}
