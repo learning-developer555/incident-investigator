@@ -6,7 +6,7 @@ The agent selects job-scoped tools, cites observations from their responses, and
 
 ## Run the demo
 
-Requires Go 1.26.1 or newer. The fixtures are synthetic and replay locally without Kafka, Docker, or access to any running project.
+Requires Go 1.26.1 or newer. The replay fixtures are synthetic and run without Kafka, Docker, or access to any running project.
 
 ```sh
 go run ./cmd/investigate -mode baseline
@@ -33,7 +33,42 @@ The baseline collects all four observations and applies fixed rules. The model c
 
 In one local run with `qwen3:4b-instruct`, both methods passed all three cases, including the expected abstention. The agent made 9 evidence calls and took 20–27 seconds per case. The baseline made 12 evidence calls and ran without model inference. This measures behavior on three synthetic replays.
 
-The current version is a replay harness. It makes model requests only to localhost and uses synthetic tool responses. The scenarios model the [Distributed File Processor](https://github.com/learning-developer555/go-distributed-file-processor). Live diagnostics from Raj DevOps Manager are a separate integration.
+## Investigate a live job
+
+For a running [Distributed File Processor](https://github.com/learning-developer555/go-distributed-file-processor), set `INCIDENT_DATABASE_URL` to its local PostgreSQL connection string and pass the job UUID. Use a role with SELECT access to the relevant columns in `jobs` and `outbox_events`. The connection must use `127.0.0.1` or `::1`.
+
+```sh
+go run ./cmd/investigate -mode live -job "$JOB_ID"
+go run ./cmd/investigate -mode live -job "$JOB_ID" -manager /absolute/path/to/raj-devops
+```
+
+The investigator reads the job and its outbox row in a single read-only PostgreSQL snapshot. The agent receives only the observations it requests from that snapshot. The query omits filenames, payloads, raw errors, and lease tokens. A completed or failed job returns its terminal status without model inference. Other cases use local Ollama and may return insufficient evidence. A missing job or failed database read exits with an error.
+
+The optional `-manager` flag calls `docker_status` on a locally installed Raj DevOps Manager over MCP stdio. The report includes the four file processor service statuses it finds. This is a separate observation from the job snapshot and is displayed as supplementary context. No private tunnel or control flags are required. If the manager is unavailable, the job finding is still returned with a manager error. [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk)
+
+### Reproduce the live demo in isolation
+
+With the file processor checked out beside this repo and Ollama running, start a disposable PostgreSQL instance. The password below is only for this loopback demo.
+
+```sh
+docker run --rm -d --name incident-investigator-demo-pg \
+  -p 127.0.0.1:55439:5432 -e POSTGRES_PASSWORD=demo-local-only \
+  -e POSTGRES_DB=fileprocessor postgres:17
+docker exec incident-investigator-demo-pg pg_isready -h 127.0.0.1 -U postgres -d fileprocessor
+```
+
+Once PostgreSQL reports it is ready, apply the schema and seed two stalled jobs:
+
+```sh
+cat ../go-distributed-file-processor/migrations/*.up.sql testdata/live-demo.sql |
+  docker exec -i incident-investigator-demo-pg psql -X -v ON_ERROR_STOP=1 -U postgres -d fileprocessor
+export INCIDENT_DATABASE_URL='postgres://postgres:demo-local-only@127.0.0.1:55439/fileprocessor?sslmode=disable'
+go run ./cmd/investigate -mode live -job 00000000-0000-4000-8000-000000000101
+go run ./cmd/investigate -mode live -job 00000000-0000-4000-8000-000000000102
+docker stop incident-investigator-demo-pg
+```
+
+The jobs should report `kafka_publish_failure` and `expired_worker_lease`, respectively. This demo uses live database reads of seeded failure states, so Kafka and the workers can stay off. The optional manager still reports the regular file processor containers, since the disposable database has a different name.
 
 ## Verify
 

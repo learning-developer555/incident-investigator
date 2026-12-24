@@ -30,12 +30,14 @@ const (
 	PublishFailure Diagnosis = "kafka_publish_failure"
 	ExpiredLease   Diagnosis = "expired_worker_lease"
 	Insufficient   Diagnosis = "insufficient_evidence"
+	Finished       Diagnosis = "job_finished"
 )
 
 var nextCheck = map[Diagnosis]string{
 	PublishFailure: "Check Kafka availability and the outbox publisher retry backlog.",
 	ExpiredLease:   "Check worker availability and whether an active worker reclaimed the expired lease.",
-	Insufficient:   "Restore missing job telemetry and repeat the investigation.",
+	Insufficient:   "Check whether the job is still progressing and collect any missing job telemetry.",
+	Finished:       "Review the job's final state and record counts in the file processor.",
 }
 
 type Evidence struct {
@@ -126,10 +128,19 @@ func result(finding Finding, calls []Call) (Result, error) {
 		return Result{}, fmt.Errorf("diagnosis %q is missing required evidence sources", finding.Diagnosis)
 	}
 	if finding.Diagnosis == PublishFailure && !(states[Outbox] == "publish_failed" && states[Dispatch] == "absent") ||
-		finding.Diagnosis == ExpiredLease && !(states[Lease] == "expired" && states[Dispatch] == "recorded") {
+		finding.Diagnosis == ExpiredLease && !(states[Lease] == "expired" && dispatchAllowsWork(states[Dispatch])) ||
+		finding.Diagnosis == Finished && !(cited[Timeline] && terminal(states[Timeline])) {
 		return Result{}, fmt.Errorf("observations do not support diagnosis %q", finding.Diagnosis)
 	}
 	return Result{finding, check, calls}, nil
+}
+
+func dispatchAllowsWork(state string) bool {
+	return state == "recorded" || state == "not_required"
+}
+
+func terminal(state string) bool {
+	return state == "completed" || state == "failed"
 }
 
 func Baseline(incident Incident) (Result, error) {
@@ -142,7 +153,7 @@ func Baseline(incident Incident) (Result, error) {
 	switch {
 	case outbox.State == "publish_failed" && dispatch.State == "absent":
 		finding = Finding{PublishFailure, []string{outbox.ID, dispatch.ID}}
-	case dispatch.State == "recorded" && lease.State == "expired":
+	case dispatchAllowsWork(dispatch.State) && lease.State == "expired":
 		finding = Finding{ExpiredLease, []string{dispatch.ID, lease.ID}}
 	}
 	return result(finding, calls)

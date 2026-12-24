@@ -35,14 +35,48 @@ type summary struct {
 }
 
 func run(ctx context.Context) error {
-	mode := flag.String("mode", "baseline", "baseline, agent, or compare")
+	mode := flag.String("mode", "baseline", "baseline, agent, compare, or live")
 	path := flag.String("fixtures", "testdata/incidents.json", "incident replay file")
 	id := flag.String("incident", "", "run only this incident ID")
 	model := flag.String("model", "qwen3:4b-instruct", "installed local Ollama model")
 	timeout := flag.Duration("timeout", 90*time.Second, "per-case timeout")
+	jobID := flag.String("job", "", "file processor job UUID in live mode")
+	manager := flag.String("manager", "", "absolute path to local raj-devops binary in live mode")
 	flag.Parse()
-	if (*mode != "baseline" && *mode != "agent" && *mode != "compare") || *timeout <= 0 || flag.NArg() != 0 {
-		return fmt.Errorf("use -mode baseline, agent, or compare, a positive -timeout, and no positional arguments")
+	if (*mode != "baseline" && *mode != "agent" && *mode != "compare" && *mode != "live") || *timeout <= 0 || flag.NArg() != 0 {
+		return fmt.Errorf("use -mode baseline, agent, compare, or live, a positive -timeout, and no positional arguments")
+	}
+	agent := investigator.Ollama{Model: *model}
+	if *mode == "live" {
+		if *jobID == "" || *id != "" {
+			return fmt.Errorf("live mode requires -job and cannot be combined with -incident")
+		}
+		liveCtx, cancel := context.WithTimeout(ctx, *timeout)
+		defer cancel()
+		finding, err := agent.InvestigateLive(liveCtx, os.Getenv("INCIDENT_DATABASE_URL"), *jobID)
+		if err != nil {
+			return err
+		}
+		output := struct {
+			Job          string              `json:"job"`
+			Result       investigator.Result `json:"result"`
+			Services     *map[string]string  `json:"manager_services,omitempty"`
+			ManagerError string              `json:"manager_error,omitempty"`
+		}{Job: *jobID, Result: finding}
+		if *manager != "" {
+			services, err := investigator.ManagerStatus(liveCtx, *manager)
+			if err != nil {
+				output.ManagerError = err.Error()
+			} else {
+				output.Services = &services
+			}
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(output)
+	}
+	if *jobID != "" || *manager != "" {
+		return fmt.Errorf("-job and -manager require -mode live")
 	}
 	incidents, err := investigator.Load(*path)
 	if err != nil {
@@ -50,7 +84,6 @@ func run(ctx context.Context) error {
 	}
 	var reports []report
 	totals := make(map[string]summary)
-	agent := investigator.Ollama{Model: *model}
 	methods := []string{*mode}
 	if *mode == "compare" {
 		methods = []string{"baseline", "agent"}
