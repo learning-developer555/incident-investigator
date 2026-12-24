@@ -28,6 +28,29 @@ func TestReplayBaseline(t *testing.T) {
 	}
 }
 
+func TestPolicyBaseline(t *testing.T) {
+	incidents, err := Load("../../testdata/incidents.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, incident := range incidents {
+		t.Run(incident.ID, func(t *testing.T) {
+			got, err := PolicyBaseline(incident)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Diagnosis != incident.Expected.Diagnosis || len(got.Trace) != 3 {
+				t.Fatalf("unexpected finding or tool count: %+v", got)
+			}
+			for _, id := range incident.Expected.Citations {
+				if !slices.Contains(got.Citations, id) {
+					t.Errorf("missing citation %q", id)
+				}
+			}
+		})
+	}
+}
+
 func TestRejectUnsupportedFinding(t *testing.T) {
 	calls := []Call{
 		{Outbox, Evidence{ID: "a", State: "publish_failed"}},

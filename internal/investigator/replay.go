@@ -143,18 +143,70 @@ func terminal(state string) bool {
 	return state == "completed" || state == "failed"
 }
 
+func dispatchCheck(state string) Tool {
+	if dispatchAllowsWork(state) {
+		return Lease
+	}
+	return Outbox
+}
+
+func outstandingCheck(trace []Call, seen map[Tool]bool) Tool {
+	if !seen[Timeline] {
+		return Timeline
+	}
+	if !seen[Dispatch] {
+		return Dispatch
+	}
+	for _, call := range trace {
+		if call.Tool == Dispatch {
+			needed := dispatchCheck(call.Evidence.State)
+			if !seen[needed] {
+				return needed
+			}
+			break
+		}
+	}
+	return ""
+}
+
 func Baseline(incident Incident) (Result, error) {
 	var calls []Call
 	for _, tool := range tools {
 		calls = append(calls, Call{tool, incident.Evidence[tool]})
 	}
-	outbox, dispatch, lease := incident.Evidence[Outbox], incident.Evidence[Dispatch], incident.Evidence[Lease]
-	finding := Finding{Insufficient, []string{outbox.ID, dispatch.ID, lease.ID}}
+	return classifyChecklist(calls)
+}
+
+// PolicyBaseline applies the same minimum evidence routing as the agent's
+// runtime guard, with a fixed classifier and no model.
+func PolicyBaseline(incident Incident) (Result, error) {
+	dispatch := incident.Evidence[Dispatch]
+	followUp := dispatchCheck(dispatch.State)
+	return classifyChecklist([]Call{
+		{Timeline, incident.Evidence[Timeline]},
+		{Dispatch, dispatch},
+		{followUp, incident.Evidence[followUp]},
+	})
+}
+
+func classifyChecklist(calls []Call) (Result, error) {
+	byTool := make(map[Tool]Evidence, len(calls))
+	for _, call := range calls {
+		byTool[call.Tool] = call.Evidence
+	}
+	outbox, dispatch, lease := byTool[Outbox], byTool[Dispatch], byTool[Lease]
+	finding := Finding{Diagnosis: Insufficient}
 	switch {
 	case outbox.State == "publish_failed" && dispatch.State == "absent":
 		finding = Finding{PublishFailure, []string{outbox.ID, dispatch.ID}}
 	case dispatchAllowsWork(dispatch.State) && lease.State == "expired":
 		finding = Finding{ExpiredLease, []string{dispatch.ID, lease.ID}}
+	default:
+		for _, evidence := range []Evidence{outbox, dispatch, lease} {
+			if evidence.ID != "" {
+				finding.Citations = append(finding.Citations, evidence.ID)
+			}
+		}
 	}
 	return result(finding, calls)
 }

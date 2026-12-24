@@ -54,9 +54,14 @@ func findingSchema(trace []Call) (json.RawMessage, error) {
 	})
 }
 
-func (o Ollama) Investigate(ctx context.Context, incident Incident) (Result, error) {
+func (o Ollama) Investigate(ctx context.Context, incident Incident) (output Result, err error) {
 	messages := []message{{Role: "system", Content: instructions}, {Role: "user", Content: incident.Alert}}
 	var trace []Call
+	defer func() {
+		if err != nil {
+			output.Trace = trace
+		}
+	}()
 	seen := make(map[Tool]bool)
 	var prompted bool
 	for len(trace) < len(tools) {
@@ -126,7 +131,7 @@ func (o Ollama) Investigate(ctx context.Context, incident Incident) (Result, err
 		{Role: "system", Content: `Classify the retrieved observations. Apply these rules in order:
 1. Outbox publish_failed AND Kafka dispatch absent -> kafka_publish_failure. Cite outbox and dispatch.
 2. Kafka dispatch recorded OR not_required, together with worker lease expired -> expired_worker_lease. Cite dispatch and lease.
-3. Otherwise -> insufficient_evidence. Cite the observations that show the missing evidence.
+3. Otherwise -> insufficient_evidence. Cite dispatch and the relevant check: lease when dispatch is recorded or not_required; outbox when dispatch is absent or unknown.
 Return one JSON finding. Use the provided citation IDs verbatim.`},
 		{Role: "user", Content: observations.String()},
 	}, nil, schema)
@@ -138,27 +143,6 @@ Return one JSON finding. Use the provided citation IDs verbatim.`},
 		return Result{}, fmt.Errorf("invalid model finding")
 	}
 	return result(finding, trace)
-}
-
-func outstandingCheck(trace []Call, seen map[Tool]bool) Tool {
-	if !seen[Timeline] {
-		return Timeline
-	}
-	if !seen[Dispatch] {
-		return Dispatch
-	}
-	for _, call := range trace {
-		if call.Tool == Dispatch {
-			needed := Outbox
-			if dispatchAllowsWork(call.Evidence.State) {
-				needed = Lease
-			}
-			if !seen[needed] {
-				return needed
-			}
-		}
-	}
-	return ""
 }
 
 func (o Ollama) chat(ctx context.Context, messages []message, available []map[string]any, format json.RawMessage) (message, error) {

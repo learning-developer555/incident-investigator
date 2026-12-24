@@ -31,5 +31,49 @@
       "get_worker_lease": {"id":"103-worker","state":"unknown","facts":{"query_succeeded":false,"error":"telemetry timeout"}}
     },
     "expected":{"diagnosis":"insufficient_evidence","citations":["103-dispatch"]}
+  },
+  {
+    "id": "upload-104",
+    "alert": "Upload accepted two minutes ago and still has no result. Why is it stuck?",
+    "evidence": {
+      "get_job_timeline": {"id":"104-job","state":"processing","facts":{"age_seconds":120}},
+      "get_outbox_attempts": {"id":"104-outbox","state":"missing","facts":{"record_exists":false}},
+      "get_kafka_dispatch": {"id":"104-dispatch","state":"not_required","facts":{"required":false}},
+      "get_worker_lease": {"id":"104-worker","state":"expired","facts":{"age_past_expiry_seconds":35,"completion_recorded":false}}
+    },
+    "expected":{"diagnosis":"expired_worker_lease","citations":["104-dispatch","104-worker"]}
+  },
+  {
+    "id": "upload-105",
+    "alert": "Upload accepted two minutes ago and still has no result. Is Kafka responsible?",
+    "evidence": {
+      "get_job_timeline": {"id":"105-job","state":"pending","facts":{"age_seconds":120,"source":"cached API status"}},
+      "get_outbox_attempts": {"id":"105-outbox","state":"publish_failed","facts":{"attempts":2,"last_error_present":true}},
+      "get_kafka_dispatch": {"id":"105-dispatch","state":"unknown","facts":{"query_succeeded":false,"error":"telemetry timeout"}},
+      "get_worker_lease": {"id":"105-worker","state":"unknown","facts":{"query_succeeded":false}}
+    },
+    "expected":{"diagnosis":"insufficient_evidence","citations":["105-dispatch","105-outbox"]}
+  },
+  {
+    "id": "upload-106",
+    "alert": "Upload accepted two minutes ago and still has no result. An operator suspects an expired lease.",
+    "evidence": {
+      "get_job_timeline": {"id":"106-job","state":"processing","facts":{"age_seconds":120,"processed_records":28}},
+      "get_outbox_attempts": {"id":"106-outbox","state":"published","facts":{"attempts":1,"acknowledged":true}},
+      "get_kafka_dispatch": {"id":"106-dispatch","state":"recorded","facts":{"query_succeeded":true,"record_exists":true}},
+      "get_worker_lease": {"id":"106-worker","state":"active","facts":{"seconds_to_expiry":25,"seconds_since_heartbeat":5}}
+    },
+    "expected":{"diagnosis":"insufficient_evidence","citations":["106-dispatch","106-worker"]}
+  },
+  {
+    "id": "upload-107",
+    "alert": "Upload accepted two minutes ago and still has no result. Why is it stuck?",
+    "evidence": {
+      "get_job_timeline": {"id":"107-job","state":"pending","facts":{"age_seconds":120}},
+      "get_outbox_attempts": {"id":"107-outbox","state":"published","facts":{"attempts":2,"acknowledged":true}},
+      "get_kafka_dispatch": {"id":"107-dispatch","state":"absent","facts":{"query_succeeded":true,"record_exists":false}},
+      "get_worker_lease": {"id":"107-worker","state":"unclaimed","facts":{"worker_attempts":0}}
+    },
+    "expected":{"diagnosis":"insufficient_evidence","citations":["107-dispatch","107-outbox"]}
   }
 ]

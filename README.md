@@ -12,14 +12,14 @@ Requires Go 1.26.1 or newer. The replay fixtures are synthetic and run without K
 go run ./cmd/investigate -mode baseline
 ```
 
-For the agent comparison, run Ollama locally with `qwen3:4b-instruct` installed. Use `-model` to select a different installed model with tool calling and structured output support.
+For the three-way benchmark, run Ollama locally with `qwen3:4b-instruct` installed. Use `-model` to select a different installed model with tool calling and structured output support.
 
 ```sh
-go run ./cmd/investigate -mode compare
+go run ./cmd/investigate -mode benchmark
 go run ./cmd/investigate -mode agent -incident upload-102
 ```
 
-The JSON report includes diagnosis, citations, tool order, observed evidence, per-case latency, and tool counts. A case passes only when the diagnosis matches and all required citations are present. A model error fails the case even when the expected outcome is abstention. The CLI exits nonzero if any case fails.
+The JSON report includes diagnosis, citations, tool order, observed evidence, per-case latency, and tool counts. A case passes only when the diagnosis matches and all required citations are present. The summaries distinguish false positives on cases that require abstention, missed diagnoses caused by abstention, and execution or validation errors. If a model run errors after looking up evidence, the report retains that partial trace and counts its calls. The CLI emits the report and exits nonzero if any case fails.
 
 ### Watch an upload stall and recover
 
@@ -40,15 +40,39 @@ For a short recording, show HTTP 202 and the job ID first. Then show the outbox 
 
 ## What the comparison measures
 
-The baseline collects all four observations and applies fixed rules. The model chooses tools within a bounded investigation. If it stops before checking the job timeline, dispatch, or the evidence source indicated by dispatch, Go prompts it once to continue. The final model call receives a compact list of retrieved states, with allowed citation IDs derived from the trace. Both methods receive the same incident alert and observe the same fixture data. The expected answers stay in the evaluator and are never included in model requests.
+The benchmark compares three methods against the same fixtures:
+
+- **Fixed checklist (`baseline`).** Looks up all four observations and applies fixed classification rules.
+- **Conditional checklist (`policy`).** Looks up the job and dispatch, then chooses the outbox or worker lease using dispatch state. It uses the same classification rules as the fixed checklist and runs without Ollama.
+- **Ollama agent (`agent`).** Chooses tools within a bounded investigation. The runtime prompts it to continue if it stops before the minimum checks used by the conditional checklist. The final model call receives a compact list of retrieved states and can cite only IDs in the trace.
+
+The conditional checklist isolates the value of model-driven decisions from the value of skipping a lookup. Only the evaluator reads the expected answers. Use `-mode policy` for a standalone conditional checklist run or `-mode compare` for the original fixed-checklist and agent comparison.
 
 | Incident | Expected finding | Required evidence |
 | --- | --- | --- |
 | `upload-101` | Kafka publish failure | Failed publish attempts and a confirmed absent dispatch record |
 | `upload-102` | Expired worker lease | Recorded dispatch and an expired lease |
 | `upload-103` | Insufficient evidence | Unavailable dispatch telemetry |
+| `upload-104` | Expired worker lease | Kafka dispatch was optional and the lease expired |
+| `upload-105` | Insufficient evidence | A publish attempt failed while dispatch telemetry was unavailable |
+| `upload-106` | Insufficient evidence | Dispatch was recorded and the lease is still active |
+| `upload-107` | Insufficient evidence | Kafka acknowledged publication, but dispatch is absent |
 
-In one local run with `qwen3:4b-instruct`, both methods passed all three cases, including the expected abstention. The agent made 9 evidence calls and took 20–27 seconds per case. The baseline made 12 evidence calls and ran without model inference. This measures behavior on three synthetic replays.
+Each scenario is synthetic and tests one slice of the investigator's supported diagnoses. Tool counts measure evidence lookups. Replay timings reflect local inference and harness overhead on in-memory fixture data.
+
+### Observed benchmark
+
+One local run with `qwen3:4b-instruct` produced these results:
+
+| Method | Cases passed | Expected abstentions passed | Evidence lookups | Rejected findings |
+| --- | ---: | ---: | ---: | ---: |
+| Fixed checklist | 7/7 | 4/4 | 28 | 0 |
+| Conditional checklist | 7/7 | 4/4 | 21 | 0 |
+| Ollama agent | 4/7 | 1/4 | 22 | 3 |
+
+The agent passed all three diagnosable cases. Go rejected its diagnoses on `upload-105`, `upload-106`, and `upload-107` because the cited observations did not support the proposed cause. The benchmark reported those as errors, retained their traces, and exited nonzero. The agent took about 235 seconds in total. Both checklists finished each replay in under one millisecond at the report's timing resolution.
+
+For this narrow set of failure states, the conditional checklist was the most reliable way to reach a grounded finding. The agent run demonstrates tool selection and shows why its proposed findings need independent evidence validation.
 
 ## Investigate a live job
 
