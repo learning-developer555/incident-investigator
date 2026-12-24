@@ -21,6 +21,23 @@ go run ./cmd/investigate -mode agent -incident upload-102
 
 The JSON report includes diagnosis, citations, tool order, observed evidence, per-case latency, and tool counts. A case passes only when the diagnosis matches and all required citations are present. A model error fails the case even when the expected outcome is abstention. The CLI exits nonzero if any case fails.
 
+### Watch an upload stall and recover
+
+The end-to-end demo boots a disposable copy of the file processor with its broker initially offline. It submits the bundled ZIP through the real HTTP API, waits for a failed publish attempt, and runs the investigator. It then starts Kafka and the workers, waits for the same job to complete, and verifies that the investigator reports the terminal state. It prints a single JSON report with both findings and the API's final record counts.
+
+With Docker Compose, Ollama, and `jq` available, build the file processor image if you do not already have it. The default assumes the file processor checkout is beside this repo.
+
+```sh
+docker build -t fileprocessor-app:local ../go-distributed-file-processor
+bash demo/run.sh
+```
+
+Pass an alternative checkout as the first argument. Set `DEMO_PROCESSOR_IMAGE` to use a differently tagged local image or `INCIDENT_MODEL` to use another installed Ollama model. Every run uses its own Compose project and loopback ports. The script removes its demo containers and volumes when it exits.
+
+In the verified local run, `qwen3:4b-instruct` cited the recorded publish failure and missing dispatch. The same job completed after the demo brought Kafka online, with three processed records and zero failures.
+
+For a short recording, show HTTP 202 and the job ID first. Then show the outbox and dispatch citations behind the agent's diagnosis. End on that same job ID with `COMPLETED` and three processed records.
+
 ## What the comparison measures
 
 The baseline collects all four observations and applies fixed rules. The model chooses tools within a bounded investigation. If it stops before checking the job timeline, dispatch, or the evidence source indicated by dispatch, Go prompts it once to continue. The final model call receives a compact list of retrieved states, with allowed citation IDs derived from the trace. Both methods receive the same incident alert and observe the same fixture data. The expected answers stay in the evaluator and are never included in model requests.
