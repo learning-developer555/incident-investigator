@@ -10,7 +10,9 @@ import (
 	"slices"
 	"time"
 
-	"incident-investigator/internal/investigator"
+	"github.com/learning-developer555/incident-investigator/engine"
+	"github.com/learning-developer555/incident-investigator/integrations/renderqueue"
+	"github.com/learning-developer555/incident-investigator/internal/investigator"
 )
 
 type report struct {
@@ -92,8 +94,10 @@ func run(ctx context.Context) error {
 	id := flag.String("incident", "", "run only this incident ID")
 	model := flag.String("model", "qwen3:4b-instruct", "installed local Ollama model")
 	timeout := flag.Duration("timeout", 90*time.Second, "per-case timeout")
-	jobID := flag.String("job", "", "file processor job UUID in live mode")
+	jobID := flag.String("job", "", "service job ID in live mode")
 	manager := flag.String("manager", "", "absolute path to local raj-devops binary in live mode")
+	service := flag.String("service", "", "live service: file-processor (default) or render-queue")
+	explain := flag.Bool("explain", false, "request an optional Ollama explanation in live mode")
 	flag.Parse()
 	validModes := []string{"baseline", "policy", "agent", "compare", "benchmark", "live"}
 	if !slices.Contains(validModes, *mode) || *timeout <= 0 || flag.NArg() != 0 {
@@ -106,15 +110,32 @@ func run(ctx context.Context) error {
 		}
 		liveCtx, cancel := context.WithTimeout(ctx, *timeout)
 		defer cancel()
-		finding, err := agent.InvestigateLive(liveCtx, os.Getenv("INCIDENT_DATABASE_URL"), *jobID)
+		var source engine.Source
+		var runbook engine.Runbook
+		switch *service {
+		case "", "file-processor":
+			source = investigator.FileProcessor{DatabaseURL: os.Getenv("INCIDENT_DATABASE_URL")}
+			runbook = investigator.FileProcessorRunbook
+		case "render-queue":
+			if *manager != "" {
+				return fmt.Errorf("-manager supports only the file-processor integration")
+			}
+			source = renderqueue.Source{BaseURL: os.Getenv("INCIDENT_RENDER_URL")}
+			runbook = renderqueue.Runbook
+		default:
+			return fmt.Errorf("unknown live service %q", *service)
+		}
+		finding, err := engine.Investigate(liveCtx, source, runbook, *jobID)
 		if err != nil {
 			return err
 		}
 		output := struct {
-			Job          string              `json:"job"`
-			Result       investigator.Result `json:"result"`
-			Services     *map[string]string  `json:"manager_services,omitempty"`
-			ManagerError string              `json:"manager_error,omitempty"`
+			Job          string             `json:"job"`
+			Result       engine.Report      `json:"result"`
+			Explanation  string             `json:"model_explanation,omitempty"`
+			ExplainError string             `json:"explanation_error,omitempty"`
+			Services     *map[string]string `json:"manager_services,omitempty"`
+			ManagerError string             `json:"manager_error,omitempty"`
 		}{Job: *jobID, Result: finding}
 		if *manager != "" {
 			services, err := investigator.ManagerStatus(liveCtx, *manager)
@@ -124,12 +145,22 @@ func run(ctx context.Context) error {
 				output.Services = &services
 			}
 		}
+		if *explain {
+			expCtx, stop := context.WithTimeout(liveCtx, 30*time.Second)
+			defer stop()
+			explanation, err := agent.Explain(expCtx, finding)
+			if err != nil {
+				output.ExplainError = err.Error()
+			} else {
+				output.Explanation = explanation
+			}
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		return enc.Encode(output)
 	}
-	if *jobID != "" || *manager != "" {
-		return fmt.Errorf("-job and -manager require -mode live")
+	if *jobID != "" || *manager != "" || *service != "" || *explain {
+		return fmt.Errorf("-job, -manager, -service, and -explain require -mode live")
 	}
 	incidents, err := investigator.Load(*path)
 	if err != nil {

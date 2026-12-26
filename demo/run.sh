@@ -12,13 +12,6 @@ for command in curl docker go jq; do
     command -v "$command" >/dev/null || { echo "Required command: $command" >&2; exit 2; }
 done
 
-model=${INCIDENT_MODEL:-qwen3:4b-instruct}
-if ! curl --fail --silent --show-error --max-time 5 http://127.0.0.1:11434/api/tags |
-    jq -e --arg model "$model" '.models | any(.name == $model)' >/dev/null; then
-    echo "Start local Ollama with $model installed before running the demo." >&2
-    exit 2
-fi
-
 work=$(mktemp -d "${TMPDIR:-/tmp}/incident-demo.XXXXXXXX")
 suffix=$(basename "$work" | tr '[:upper:]' '[:lower:]')
 project="investigator-${suffix#incident-demo.}"
@@ -82,7 +75,7 @@ if [[ "$failed_publish" != t ]]; then
     exit 1
 fi
 
-"$work/investigate" -mode live -job "$job" -model "$model" -timeout 2m >"$work/outage.json"
+"$work/investigate" -mode live -job "$job" >"$work/outage.json"
 jq -e --arg job "$job" '
     .job == $job
     and .result.diagnosis == "kafka_publish_failure"

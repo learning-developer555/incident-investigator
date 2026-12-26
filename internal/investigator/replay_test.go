@@ -1,8 +1,11 @@
 package investigator
 
 import (
+	"context"
 	"slices"
 	"testing"
+
+	"github.com/learning-developer555/incident-investigator/engine"
 )
 
 func TestReplayBaseline(t *testing.T) {
@@ -41,6 +44,32 @@ func TestPolicyBaseline(t *testing.T) {
 			}
 			if got.Diagnosis != incident.Expected.Diagnosis || len(got.Trace) != 3 {
 				t.Fatalf("unexpected finding or tool count: %+v", got)
+			}
+			for _, id := range incident.Expected.Citations {
+				if !slices.Contains(got.Citations, id) {
+					t.Errorf("missing citation %q", id)
+				}
+			}
+		})
+	}
+}
+
+type replaySource map[string]engine.Evidence
+
+func (s replaySource) Snapshot(context.Context, string) (map[string]engine.Evidence, error) {
+	return s, nil
+}
+
+func TestLiveFileProcessorRunbookOnReplays(t *testing.T) {
+	incidents, err := Load("../../testdata/incidents.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, incident := range incidents {
+		t.Run(incident.ID, func(t *testing.T) {
+			got, err := engine.Investigate(t.Context(), replaySource(engineSnapshot(incident)), FileProcessorRunbook, incident.ID)
+			if err != nil || got.Diagnosis != string(incident.Expected.Diagnosis) || len(got.Trace) != 3 {
+				t.Fatalf("unexpected report %+v, %v", got, err)
 			}
 			for _, id := range incident.Expected.Citations {
 				if !slices.Contains(got.Citations, id) {

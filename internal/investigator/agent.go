@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/learning-developer555/incident-investigator/engine"
 )
 
 type toolCall struct {
@@ -26,6 +28,32 @@ type message struct {
 
 type Ollama struct {
 	Model string
+}
+
+// Explain produces optional prose. The caller retains the original report
+// and never applies model output to its finding, citations, or next check.
+func (o Ollama) Explain(ctx context.Context, report engine.Report) (string, error) {
+	var observations strings.Builder
+	fmt.Fprintf(&observations, "Finding: %s\nNext check: %s\n", report.Diagnosis, report.NextCheck)
+	for _, call := range report.Trace {
+		for _, id := range report.Citations {
+			if call.Evidence.ID == id {
+				fmt.Fprintf(&observations, "%s: %s\n", call.Tool, call.Evidence.State)
+			}
+		}
+	}
+	reply, err := o.chat(ctx, []message{
+		{Role: "system", Content: "Explain the supplied finding and next check in at most three concise sentences. Use only the supplied evidence and preserve uncertainty. Do not invent a different diagnosis, evidence, or action."},
+		{Role: "user", Content: observations.String()},
+	}, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	explanation := strings.TrimSpace(reply.Content)
+	if len(reply.ToolCalls) != 0 || explanation == "" || len(explanation) > 1200 {
+		return "", fmt.Errorf("model returned an invalid explanation")
+	}
+	return explanation, nil
 }
 
 const instructions = `Investigate one stalled upload. The tools are already scoped to this job and take no arguments.
