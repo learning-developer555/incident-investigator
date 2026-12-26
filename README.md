@@ -2,6 +2,8 @@
 
 Incident Investigator is a read-only Go engine for stalled background jobs. It ships with a PostgreSQL integration for the Distributed File Processor and a public HTTP render-queue example.
 
+[Sample investigation report](docs/sample-report.json) · [Run the Kafka outage demo](#watch-an-upload-stall-and-recover) · [Connect your service](#connect-your-service) · [MIT license](LICENSE)
+
 In live mode a service runbook decides which observations to inspect, returns a finding or abstains, and suggests an operator check. The engine validates the citations. Local Ollama can explain the report on request. The standalone agent remains available in the replay benchmark.
 
 ## Run the demo
@@ -137,4 +139,5 @@ go run ./cmd/investigate -mode live -service render-queue -job render-102
 ```sh
 go test ./...
 go vet ./...
+bash scripts/smoke.sh
 ```

@@ -1,0 +1,13 @@
+{
+  "job": "render-101",
+  "result": {
+    "diagnosis": "render_artifact_missing",
+    "citations": ["render-101:queue", "render-101:renderer", "render-101:artifact"],
+    "next_check": "Check the artifact upload and storage destination.",
+    "trace": [
+      {"tool": "queue", "evidence": {"id": "render-101:queue", "state": "dispatched", "facts": null}},
+      {"tool": "renderer", "evidence": {"id": "render-101:renderer", "state": "succeeded", "facts": null}},
+      {"tool": "artifact", "evidence": {"id": "render-101:artifact", "state": "missing", "facts": null}}
+    ]
+  }
+}
