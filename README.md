@@ -1,8 +1,8 @@
 # Incident Investigator for Go
 
-Three uploads show the same alert: accepted two minutes ago, still no result. One stalled before Kafka dispatch, one lost its worker lease after dispatch, and one has incomplete telemetry.
+Incident Investigator is a read-only Go engine for stalled background jobs. It ships with a PostgreSQL integration for the Distributed File Processor and a public HTTP render-queue example.
 
-The agent selects job-scoped tools, cites observations from their responses, and returns a suggested operator check. Go validates that cited evidence was retrieved and that the observed states support a positive diagnosis. When the evidence is inconclusive, the agent can abstain.
+In live mode a service runbook decides which observations to inspect, returns a finding or abstains, and suggests an operator check. The engine validates the citations. Local Ollama can explain the report on request. The standalone agent remains available in the replay benchmark.
 
 ## Run the demo
 
@@ -23,20 +23,20 @@ The JSON report includes diagnosis, citations, tool order, observed evidence, pe
 
 ### Watch an upload stall and recover
 
-The end-to-end demo boots a disposable copy of the file processor with its broker initially offline. It submits the bundled ZIP through the real HTTP API, waits for a failed publish attempt, and runs the investigator. It then starts Kafka and the workers, waits for the same job to complete, and verifies that the investigator reports the terminal state. It prints a single JSON report with both findings and the API's final record counts.
+The end-to-end demo boots a disposable copy of the file processor with its broker initially offline. It submits the bundled ZIP through the real HTTP API, waits for a failed publish attempt, and runs the Go investigator. It then starts Kafka and the workers, waits for the same job to complete, and verifies that the investigator reports the terminal state. It prints a single JSON report with both findings and the API's final record counts.
 
-With Docker Compose, Ollama, and `jq` available, build the file processor image if you do not already have it. The default assumes the file processor checkout is beside this repo.
+With Docker Compose and `jq` available, build the file processor image if you do not already have it. The default assumes the file processor checkout is beside this repo.
 
 ```sh
 docker build -t fileprocessor-app:local ../go-distributed-file-processor
 bash demo/run.sh
 ```
 
-Pass an alternative checkout as the first argument. Set `DEMO_PROCESSOR_IMAGE` to use a differently tagged local image or `INCIDENT_MODEL` to use another installed Ollama model. Every run uses its own Compose project and loopback ports. The script removes its demo containers and volumes when it exits.
+Pass an alternative checkout as the first argument. Set `DEMO_PROCESSOR_IMAGE` to use a differently tagged local image. Every run uses its own Compose project and loopback ports. The script removes its demo containers and volumes when it exits.
 
-In the verified local run, `qwen3:4b-instruct` cited the recorded publish failure and missing dispatch. The same job completed after the demo brought Kafka online, with three processed records and zero failures.
+The earlier agent-based demo with `qwen3:4b-instruct` cited the recorded publish failure and missing dispatch. The current live demo uses the conditional Go runbook and exercises the same recovery path.
 
-For a short recording, show HTTP 202 and the job ID first. Then show the outbox and dispatch citations behind the agent's diagnosis. End on that same job ID with `COMPLETED` and three processed records.
+For a short recording, show HTTP 202 and the job ID first. Then show the outbox and dispatch citations behind the finding. End on that same job ID with `COMPLETED` and three processed records.
 
 ## What the comparison measures
 
@@ -81,15 +81,18 @@ For a running [Distributed File Processor](https://github.com/learning-developer
 ```sh
 go run ./cmd/investigate -mode live -job "$JOB_ID"
 go run ./cmd/investigate -mode live -job "$JOB_ID" -manager /absolute/path/to/raj-devops
+go run ./cmd/investigate -mode live -job "$JOB_ID" -explain
 ```
 
-The investigator reads the job and its outbox row in a single read-only PostgreSQL snapshot. The agent receives only the observations it requests from that snapshot. The query omits filenames, payloads, raw errors, and lease tokens. A completed or failed job returns its terminal status without model inference. Other cases use local Ollama and may return insufficient evidence. A missing job or failed database read exits with an error.
+The file processor connector reads the job and its outbox row in one read-only PostgreSQL snapshot. The query omits filenames, payloads, raw errors, and lease tokens. The runbook returns a terminal status, a supported diagnosis, or an abstention. A missing job or failed database read exits with an error.
+
+With `-explain`, Ollama receives the Go finding, recommended next check, and cited observation states. The report still returns if the model is unavailable. Optional prose and model errors appear in separate fields from the finding.
 
 The optional `-manager` flag calls `docker_status` on a locally installed Raj DevOps Manager over MCP stdio. The report includes the four file processor service statuses it finds. This is a separate observation from the job snapshot and is displayed as supplementary context. No private tunnel or control flags are required. If the manager is unavailable, the job finding is still returned with a manager error. [MCP Go SDK](https://github.com/modelcontextprotocol/go-sdk)
 
 ### Reproduce the live demo in isolation
 
-With the file processor checked out beside this repo and Ollama running, start a disposable PostgreSQL instance. The password below is only for this loopback demo.
+With the file processor checked out beside this repo, start a disposable PostgreSQL instance. The password below is only for this loopback demo.
 
 ```sh
 docker run --rm -d --name incident-investigator-demo-pg \
@@ -110,6 +113,24 @@ docker stop incident-investigator-demo-pg
 ```
 
 The jobs should report `kafka_publish_failure` and `expired_worker_lease`, respectively. This demo uses live database reads of seeded failure states, so Kafka and the workers can stay off. The optional manager still reports the regular file processor containers, since the disposable database has a different name.
+
+## Try a second service
+
+Start the example status API with `go run ./cmd/render-demo`. In another terminal, investigate two jobs through the same CLI:
+
+```sh
+export INCIDENT_RENDER_URL=http://127.0.0.1:8077
+go run ./cmd/investigate -mode live -service render-queue -job render-101
+go run ./cmd/investigate -mode live -service render-queue -job render-102
+```
+
+`render-101` reports `render_artifact_missing`; the worker succeeded but the artifact is missing. `render-102` reports `insufficient_evidence` while the renderer is active. The example server exposes synthetic job records over HTTP.
+
+### Connect your service
+
+1. Implement [`engine.Source`](engine/engine.go) to read a job by ID from a trusted, read-only source. Return stable evidence IDs and normalized states. Keep credentials, raw logs, and payloads out of observations.
+2. Write an [`engine.Runbook`](engine/engine.go) function. Read the observations it needs through the supplied lookup, cite those IDs, and handle unknown states explicitly.
+3. Call `engine.Investigate(ctx, source, runbook, jobID)` from your application or register the integration in the CLI. Test supported diagnoses and ambiguous states before relying on it. The [render queue integration](integrations/renderqueue/renderqueue.go) is a small reference implementation.
 
 ## Verify
 

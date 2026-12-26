@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/learning-developer555/incident-investigator/engine"
 )
 
 var jobUUID = regexp.MustCompile(`^[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12}$`)
@@ -130,14 +131,22 @@ func (s jobSnapshot) incident(id string) Incident {
 	}}
 }
 
-func (o Ollama) InvestigateLive(ctx context.Context, databaseURL, id string) (Result, error) {
-	incident, err := loadLiveIncident(ctx, databaseURL, id)
+type FileProcessor struct {
+	DatabaseURL string
+}
+
+func (f FileProcessor) Snapshot(ctx context.Context, id string) (map[string]engine.Evidence, error) {
+	incident, err := loadLiveIncident(ctx, f.DatabaseURL, id)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
-	timeline := incident.Evidence[Timeline]
-	if terminal(timeline.State) {
-		return result(Finding{Finished, []string{timeline.ID}}, []Call{{Timeline, timeline}})
+	return engineSnapshot(incident), nil
+}
+
+func engineSnapshot(incident Incident) map[string]engine.Evidence {
+	snapshot := make(map[string]engine.Evidence, len(incident.Evidence))
+	for tool, evidence := range incident.Evidence {
+		snapshot[string(tool)] = engine.Evidence(evidence)
 	}
-	return o.Investigate(ctx, incident)
+	return snapshot
 }

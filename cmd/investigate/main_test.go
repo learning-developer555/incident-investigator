@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"incident-investigator/internal/investigator"
+	"github.com/learning-developer555/incident-investigator/internal/investigator"
 )
 
 func TestScoreSeparatesErrorsAndIncorrectAbstentions(t *testing.T) {

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+
+	"github.com/learning-developer555/incident-investigator/engine"
 )
 
 type Tool string
@@ -148,6 +150,39 @@ func dispatchCheck(state string) Tool {
 		return Lease
 	}
 	return Outbox
+}
+
+// FileProcessorRunbook routes live evidence using the same policy benchmarked
+// by the replay checklist.
+func FileProcessorRunbook(read engine.Lookup) (engine.Decision, error) {
+	var calls []Call
+	lookup := func(tool Tool) (Evidence, error) {
+		raw, err := read(string(tool))
+		e := Evidence(raw)
+		if err == nil {
+			calls = append(calls, Call{Tool: tool, Evidence: e})
+		}
+		return e, err
+	}
+	job, err := lookup(Timeline)
+	if err != nil {
+		return engine.Decision{}, err
+	}
+	if terminal(job.State) {
+		return engine.Decision{Diagnosis: string(Finished), Citations: []string{job.ID}, NextCheck: nextCheck[Finished]}, nil
+	}
+	dispatch, err := lookup(Dispatch)
+	if err != nil {
+		return engine.Decision{}, err
+	}
+	if _, err := lookup(dispatchCheck(dispatch.State)); err != nil {
+		return engine.Decision{}, err
+	}
+	finding, err := classifyChecklist(calls)
+	if err != nil {
+		return engine.Decision{}, err
+	}
+	return engine.Decision{Diagnosis: string(finding.Diagnosis), Citations: finding.Citations, NextCheck: finding.NextCheck}, nil
 }
 
 func outstandingCheck(trace []Call, seen map[Tool]bool) Tool {

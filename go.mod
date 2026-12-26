@@ -1,4 +1,4 @@
-module incident-investigator
+module github.com/learning-developer555/incident-investigator
 
 go 1.26.1
 
